@@ -1,0 +1,27 @@
+Package: Function3
+Type: Package
+Title: Manifold-Based Medial Surface Analysis and Projection Tools for 3D Neuroimaging Shapes
+Version: 0.1.0
+Authors@R: c(
+    person("Liangkang", "Wang",
+           email = "Liangkang_wang@brown.edu",
+           role  = "aut"),
+    person("Yifei", "Feng",
+           email = "Yifei_feng@brown.edu",
+           role  = c("aut", "cre"))
+  )
+Description: Tools for medial surface extraction, boundary projection, SUVR mapping, and shape reconstruction on 3D neuroimaging structures using manifold-based principal surfaces.
+License: MIT + file LICENSE
+Encoding: UTF-8
+LazyData: true
+Imports:
+    alphashape3d,
+    car,
+    data.table,
+    dplyr,
+    imager,
+    lme4,
+    mgcv,
+    plotly,
+    vegan
+RoxygenNote: 7.3.3
