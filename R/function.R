@@ -22,67 +22,205 @@ Insert_point <- function(point, stepwise = 1/3) {
   return(all_neighbors)
 }
 
-
-#' Insert interpolated points within a 3D shape
+#' Identify boundary (outside) points in a labeled 3D space
 #'
-#' This function identifies boundary and interior voxels in a 3D shape
-#' (defined by \code{shape_space == key}), generates neighboring points
-#' around them using \code{Insert_point()}, removes duplicates, and
-#' optionally filters inserted points using an alpha shape.
+#' This function identifies the boundary points of a labeled 3D volumetric object.
+#' A point is defined as a boundary point if it has at least \code{neigh_threshold}
+#' neighboring voxels belonging to \code{background}. Optionally, additional
+#' outer layers of boundary voxels can be extracted.
+#'
+#' @param space A 3D array representing the labeled space.
+#' @param layer Integer; number of outer layers to extract.
+#'   Default is \code{1}.
+#' @param key Integer; label value representing the object voxels.
+#'   Default is \code{1}.
+#' @param background Integer; background voxel value.
+#'   Default is \code{0}.
+#' @param neigh_threshold Minimum number of background neighbors required to
+#'   classify a voxel as boundary. Default is \code{1}.
+#' @param full_neigh Logical; if \code{TRUE}, uses 26-neighbor connectivity;
+#'   if \code{FALSE}, uses 6-neighbor connectivity. Default is \code{FALSE}.
+#'
+#' @return A data.frame of \code{x, y, z} coordinates representing boundary voxels.
+#'
+#' @import dplyr
+#' @export
+Outside_coor <- function(space,
+                         layer = 1,
+                         key = 1,
+                         background = 0,
+                         neigh_threshold = 1,
+                         full_neigh = FALSE) {
+
+  require(dplyr)
+
+  space_dim <- dim(space)
+
+  # Get coordinates of key voxels
+  key_coor <- which(space == key, arr.ind = TRUE)
+  key_coor <- as.data.frame(key_coor)
+  colnames(key_coor) <- c("x", "y", "z")
+
+  # Convert non-key voxels to background
+  space[space != key] <- background
+
+  # Compute how many neighbors are background
+  neigh_num <- apply(
+    key_coor, 1,
+    function(X) {
+      Neigh_count_optimized(
+        coordinate = X,
+        background = background,
+        space = space,
+        space_dim = space_dim,
+        full_neigh = full_neigh
+      )
+    }
+  )
+
+  # Basic boundary points
+  outside <- key_coor[neigh_num >= neigh_threshold, ]
+
+  # If user wants more layers
+  if (layer >= 2) {
+    for (i in 2:layer) {
+
+      neigh_coordinate <- apply(
+        outside,
+        MARGIN = 1,
+        function(X) {
+          Neigh_coor(coordinate = X, full_neigh = full_neigh)
+        }
+      ) %>%
+        bind_rows() %>%
+        unique() %>%
+        semi_join(key_coor, by = c("x", "y", "z"))
+
+      outside <- rbind(outside, neigh_coordinate) %>%
+        unique()
+    }
+  }
+
+  return(outside)
+}
+
+
+
+
+#' Insert interpolated points around boundary and interior voxels
+#'
+#' This function inserts neighboring points around boundary voxels and interior
+#' voxels in a 3D binary shape, optionally filtering them using alpha-shape constraints.
 #'
 #' @param shape_space A 3D array representing the voxel space.
-#' @param key Value in \code{shape_space} representing the target shape.
-#' @param stepwise Step size used to generate neighboring points.
-#' @param alpha Alpha value for \code{alphashape3d}; set \code{NULL} to skip.
-#' @param neigh_threshold Neighborhood threshold passed to \code{Outside_coor()}.
+#' @param key Integer value representing the target voxels in `shape_space`.
+#' @param stepwise Numeric step size used for generating neighboring points.
+#' @param alpha Alpha parameter for `alphashape3d::ashape3d`. If NULL, alpha filtering is skipped.
+#' @param neigh_threshold Neighborhood threshold for detecting boundary voxels via `Outside_coor()`.
 #'
-#' @return A data.table with columns \code{x}, \code{y}, and \code{z}
-#'   containing inserted points that are determined to be inside the shape.
+#' @return A data.table containing the inserted (x, y, z) points.
+#' @export
 #'
-Insert_points_dt <- function(shape_space,key=1,stepwise=0.5,alpha=1,neigh_threshold=1){
+#' @import data.table
+#' @import alphashape3d
+#'
+Insert_points_dt <- function(shape_space,
+                             key = 1,
+                             stepwise = 0.5,
+                             alpha = 1,
+                             neigh_threshold = 1) {
+
   require(data.table)
 
-  shape_points_dt <- which(shape_space==key,arr.ind = TRUE)
-  colnames(shape_points_dt) <- c("x","y","z")
+  # -------------------------------------------------------
+  # Identify shape voxels and boundary vs interior voxels
+  # -------------------------------------------------------
+  shape_points_dt <- which(shape_space == key, arr.ind = TRUE)
+  colnames(shape_points_dt) <- c("x", "y", "z")
   shape_points_dt <- data.table::as.data.table(shape_points_dt)
 
   boundary_points <- Outside_coor(
-    space=shape_space, layer=1, key=key, background=0,
-    neigh_threshold=neigh_threshold, full_neigh=TRUE
+    space = shape_space,
+    layer = 1,
+    key = key,
+    background = 0,
+    neigh_threshold = neigh_threshold,
+    full_neigh = TRUE
   )
   boundary_points_dt <- data.table::as.data.table(boundary_points)
 
-  inside_points_dt <- data.table::fsetdiff(shape_points_dt,boundary_points_dt)
+  inside_points_dt <- data.table::fsetdiff(shape_points_dt, boundary_points_dt)
 
+  # -------------------------------------------------------
+  # Insert points around boundary voxels
+  # -------------------------------------------------------
   insert_points_list_boundary <- apply(boundary_points_dt, 1, function(point) {
-    as.data.table(Insert_point(point, stepwise))
+    neighbors <- Insert_point(point = point, stepwise = stepwise)
+    return(as.data.table(neighbors))
   })
-  insert_points_boundary <- unique(rbindlist(insert_points_list_boundary))
 
-  if(nrow(inside_points_dt) != 0){
-    insert_points_list_inside <- apply(inside_points_dt, 1, function(point) {
-      as.data.table(Insert_point(point, stepwise))
+  insert_points_boundary <- rbindlist(insert_points_list_boundary)
+  insert_points_boundary <- unique(insert_points_boundary)
+
+  # -------------------------------------------------------
+  # Insert points around interior voxels (if available)
+  # -------------------------------------------------------
+  if (nrow(inside_points_dt) != 0) {
+
+    insert_points_list <- apply(inside_points_dt, 1, function(point) {
+      neighbors <- Insert_point(point = point, stepwise = stepwise)
+      return(as.data.table(neighbors))
     })
-    insert_points_inside <- unique(rbindlist(insert_points_list_inside))
-    insert_points_boundary <- data.table::fsetdiff(insert_points_boundary, insert_points_inside)
+
+    insert_points_inside <- rbindlist(insert_points_list)
+    insert_points_inside <- unique(insert_points_inside)
+
+    # Remove interior-inserted duplicates from boundary insertions
+    insert_points_boundary <- data.table::fsetdiff(
+      insert_points_boundary,
+      insert_points_inside
+    )
   }
 
+  # -------------------------------------------------------
+  # Filter by nearest voxel value (> threshold logic)
+  # -------------------------------------------------------
   nearest_points <- round(insert_points_boundary)
   inside_vec <- shape_space[as.matrix(nearest_points)] == key
 
-  if(!is.null(alpha)){
+  # -------------------------------------------------------
+  # Optional alpha-shape filtering
+  # -------------------------------------------------------
+  if (!is.null(alpha)) {
     require(alphashape3d)
-    ashape.obj <- alphashape3d::ashape3d(as.matrix(shape_points_dt), alpha = alpha, pert = TRUE)
-    inside_vec <- inside_vec & alphashape3d::inashape3d(ashape.obj, as.matrix(insert_points_boundary))
+
+    ashape.obj <- alphashape3d::ashape3d(
+      x = as.matrix(shape_points_dt),
+      alpha = alpha,
+      pert = TRUE
+    )
+
+    inside_vec.alpha <- alphashape3d::inashape3d(
+      as3d = ashape.obj,
+      points = as.matrix(insert_points_boundary)
+    )
+
+    inside_vec <- inside_vec & inside_vec.alpha
   }
 
-  if(nrow(inside_points_dt) != 0){
-    insert_points_total <- rbind(insert_points_boundary[inside_vec,], insert_points_inside)
+  # -------------------------------------------------------
+  # Combine filtered boundary + interior points
+  # -------------------------------------------------------
+  if (nrow(inside_points_dt) != 0) {
+    insert_points_total <- rbind(
+      insert_points_boundary[inside_vec, ],
+      insert_points_inside
+    )
   } else {
-    insert_points_total <- insert_points_boundary[inside_vec,]
+    insert_points_total <- insert_points_boundary[inside_vec, ]
   }
 
-  colnames(insert_points_total) <- c("x","y","z")
+  colnames(insert_points_total) <- c("x", "y", "z")
   return(insert_points_total)
 }
 
@@ -210,6 +348,7 @@ Neigh_count_optimized <- function(coordinate,
 #'   the largest connected component is preserved and all other voxels are
 #'   set to \code{background}.
 #'
+#'@export
 Remove_separated_part <- function(space_resize,
                                   background = 0,
                                   high_connectivity = FALSE){
@@ -294,6 +433,7 @@ Connect_label <- function(space,high_connectivity=TRUE,background=0){
 #'
 #' @import plotly
 #' @import dplyr
+#' @export
 plot_SUVR_with_label <- function(SUVR_space,
                                  title="SUVR_label",
                                  angle=list(x = 0, y = 1.7, z = 0.6),
@@ -358,6 +498,7 @@ plot_SUVR_with_label <- function(SUVR_space,
 #' is returned.
 #'
 #' @import data.table
+#' @export
 Flux_Medial_Surface <- function(object_space,
                                 thresh = -0.2,
                                 thresh_prop = NULL,
@@ -642,6 +783,7 @@ Compute_average_outward_flux <- function(inside_points, gradient_vectors, flux_p
 #'
 #' @import plotly
 #' @import dplyr
+#' @export
 Medial_Surface_plot <- function(Result_only_flux,
                                 Boundary_coor_df,
                                 input_df = FALSE,

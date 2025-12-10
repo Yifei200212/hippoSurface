@@ -1,4 +1,4 @@
-Package: Function3
+Package: hippoSurface
 Type: Package
 Title: Manifold-Based Medial Surface Analysis and Projection Tools for 3D Neuroimaging Shapes
 Version: 0.1.0
